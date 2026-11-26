@@ -386,6 +386,7 @@ function Disable-Hvci {
 
 # ================================================================ НАСТРОЙКИ GTA V
 function Optimize-GtaSettings {
+    param([int]$W = 0, [int]$H = 0, [int]$Windowed = 0)
     Title 'Графика GTA V: оптимальный профиль для встроенной графики Intel'
     $docs = [Environment]::GetFolderPath('MyDocuments')
     $base = Join-Path $docs 'Rockstar Games'
@@ -398,13 +399,15 @@ function Optimize-GtaSettings {
     }
     if (Get-Process -Name 'GTA5', 'GTA5_Enhanced' -ErrorAction SilentlyContinue) { Warn 'Закройте GTA V перед изменением настроек!'; return }
 
-    Write-Host ''
-    Write-Host '  Выберите разрешение игры:' -ForegroundColor White
-    Write-Host '   1) 1280x720  — максимум FPS (рекомендуется для этого ноутбука)'
-    Write-Host '   2) 1600x900  — компромисс'
-    Write-Host '   3) 1920x1080 — родное, но FPS будет ниже'
-    $r = Read-Host '  Ваш выбор [1]'
-    switch ($r) { '2' { $w = 1600; $h = 900 } '3' { $w = 1920; $h = 1080 } default { $w = 1280; $h = 720 } }
+    if ($W -gt 0) { $w = $W; $h = $H } else {
+        Write-Host ''
+        Write-Host '  Выберите разрешение игры (точнее подберёт пункт «Автоподбор по бенчмарку»):' -ForegroundColor White
+        Write-Host '   1) 1280x720  — максимум FPS (рекомендуется для этого ноутбука)'
+        Write-Host '   2) 1600x900  — компромисс'
+        Write-Host '   3) 1920x1080 — родное, но FPS будет ниже'
+        $r = Read-Host '  Ваш выбор [1]'
+        switch ($r) { '2' { $w = 1600; $h = 900 } '3' { $w = 1920; $h = 1080 } default { $w = 1280; $h = 720 } }
+    }
 
     # Ключ => значение. Меняем ТОЛЬКО те ключи, которые уже есть в файле — структура файла не ломается.
     $vals = [ordered]@{
@@ -418,7 +421,7 @@ function Optimize-GtaSettings {
         'Lighting_FogVolumes' = 'false'; 'Shader_SSA' = 'false'; 'PostFX' = '0'; 'DoF' = 'false'
         'HdStreamingInFlight' = 'false'; 'MaxLodScale' = '0.000000'; 'MotionBlurStrength' = '0.000000'
         'CityDensity' = '0.000000'; 'PedVarietyMultiplier' = '0.000000'; 'VehicleVarietyMultiplier' = '0.000000'
-        'ScreenWidth' = "$w"; 'ScreenHeight' = "$h"; 'VSync' = '0'; 'Windowed' = '0'; 'PauseOnFocusLoss' = '1'
+        'ScreenWidth' = "$w"; 'ScreenHeight' = "$h"; 'VSync' = '0'; 'Windowed' = "$Windowed"; 'PauseOnFocusLoss' = '1'
     }
     $patched = @()
     if ($script:Store.Misc.Contains('GtaSettingsBackups')) { $patched = @($script:Store.Misc['GtaSettingsBackups']) }
@@ -439,7 +442,7 @@ function Optimize-GtaSettings {
     }
     $script:Store.Misc['GtaSettingsBackups'] = $patched
     Save-Store
-    Info 'В игре проверьте: Настройки > Графика — разрешение и «Масштабирование кадра» = Выкл (1/1).'
+    if (-not $W) { Info 'В игре проверьте: Настройки > Графика — «Масштабирование кадра» = Выкл (1/1).' }
 }
 
 # ================================================================ ПЕРЕД ИГРОЙ
@@ -464,7 +467,14 @@ function Start-GameSession {
             Ok 'Закрыто. Память и процессор свободны для игры.'
         }
     } else { Ok 'Лишних фоновых программ не найдено.' }
-    [GC]::Collect()
+    if ($script:Store.Misc.Contains('Smooth60')) {
+        $rt = Join-Path ${env:ProgramFiles(x86)} 'RivaTuner Statistics Server\RTSS.exe'
+        if ((Test-Path -LiteralPath $rt) -and -not (Get-Process -Name 'RTSS' -ErrorAction SilentlyContinue)) { Start-Process -FilePath $rt }
+        if (Get-Process -Name 'RTSS' -ErrorAction SilentlyContinue) { Ok 'RTSS запущен (ограничение FPS для GTA V).' }
+        if ((Test-LosslessScaling) -and -not (Get-Process -Name 'LosslessScaling' -ErrorAction SilentlyContinue)) {
+            Start-Process 'steam://rungameid/993090'; Ok 'Запускаю Lossless Scaling. В игре нажмите Ctrl+Alt+S.'
+        }
+    }
     Info 'Не забудьте: Fn+F (или MyASUS > Режим вентилятора) — режим «Производительность».'
 }
 
@@ -505,30 +515,335 @@ function Restore-All {
             if (Test-Path -LiteralPath $b.Backup) { Move-Item -LiteralPath $b.Backup -Destination $b.File -Force; Ok "Настройки GTA восстановлены: $($b.File)" }
         }
     }
+    if ($m.Contains('CommandlineFiles')) {
+        foreach ($c in @($m['CommandlineFiles'])) {
+            if ($c.Backup -and (Test-Path -LiteralPath $c.Backup)) { Move-Item -LiteralPath $c.Backup -Destination $c.File -Force }
+            elseif (Test-Path -LiteralPath $c.File) { Remove-Item -LiteralPath $c.File -Force }
+        }
+        Ok 'commandline.txt GTA V восстановлен.'
+    }
+    if ($m.Contains('RtssProfile') -and (Test-Path -LiteralPath $m['RtssProfile'])) { Remove-Item -LiteralPath $m['RtssProfile'] -Force; Ok 'Профиль RTSS для GTA V удалён.' }
+    $svcs = ConvertTo-Dict $m['Services']
+    foreach ($n in @($svcs.Keys)) {
+        try { Set-Service -Name $n -StartupType $svcs[$n] -ErrorAction Stop; if ($svcs[$n] -ne 'Disabled') { Start-Service -Name $n -ErrorAction SilentlyContinue } } catch {}
+    }
+    if ($svcs.Count) { Ok 'Службы восстановлены.' }
     Move-Item $BackupFile (Join-Path $DataDir ('backup-restored-{0:yyyyMMdd-HHmmss}.json' -f (Get-Date))) -Force
     $script:Store = Load-Store
     Ok 'Готово. Перезагрузите компьютер.'
 }
 
+# ================================================================ ФОНОВАЯ НАГРУЗКА (по мотивам ChrisTitusTech/winutil)
+function ConvertTo-Dict($o) {
+    if ($o -is [System.Collections.IDictionary]) { return $o }
+    $d = [ordered]@{}
+    if ($o) { foreach ($p in $o.PSObject.Properties) { $d[$p.Name] = $p.Value } }
+    return $d
+}
+
+function Set-Svc([string]$Name, [string]$StartType) {
+    $svc = Get-Service -Name $Name -ErrorAction SilentlyContinue
+    if (-not $svc) { return }
+    $saved = ConvertTo-Dict $script:Store.Misc['Services']
+    if (-not $saved.Contains($Name)) { $saved[$Name] = $svc.StartType.ToString() }
+    $script:Store.Misc['Services'] = $saved
+    try {
+        Set-Service -Name $Name -StartupType $StartType -ErrorAction Stop
+        if ($StartType -eq 'Disabled') { Stop-Service -Name $Name -Force -ErrorAction SilentlyContinue }
+    } catch { Warn "Служба $Name : $($_.Exception.Message)" }
+}
+
+function Optimize-Background {
+    Title 'Фоновая нагрузка Windows'
+    # Телеметрия: служба DiagTrack периодически грузит CPU и диск
+    $null = Set-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection' 'AllowTelemetry' 0
+    $null = Set-Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo' 'Enabled' 0
+    $null = Set-Reg 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Privacy' 'TailoredExperiencesWithDiagnosticDataEnabled' 0
+    Set-Svc 'DiagTrack' 'Disabled'
+    Set-Svc 'dmwappushservice' 'Disabled'
+    Ok 'Телеметрия и служба DiagTrack отключены.'
+
+    # Журнал действий, автоустановка «рекомендованных» приложений, подсказки
+    $null = Set-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' 'PublishUserActivities' 0
+    $null = Set-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' 'UploadUserActivities' 0
+    $null = Set-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\CloudContent' 'DisableWindowsConsumerFeatures' 1
+    $cdm = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager'
+    foreach ($n in 'SilentInstalledAppsEnabled', 'SystemPaneSuggestionsEnabled', 'SubscribedContent-338388Enabled', 'SubscribedContent-338389Enabled') {
+        $null = Set-Reg $cdm $n 0
+    }
+    Ok 'Журнал действий и автоустановка рекламных приложений отключены.'
+
+    # Виджеты и Copilot висят в памяти постоянно
+    $null = Set-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Dsh' 'AllowNewsAndInterests' 0
+    $null = Set-Reg 'HKCU:\Software\Policies\Microsoft\Windows\WindowsCopilot' 'TurnOffWindowsCopilot' 1
+    Ok 'Виджеты и Copilot отключены.'
+
+    # Edge не сидит в фоне после закрытия
+    $null = Set-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' 'StartupBoostEnabled' 0
+    $null = Set-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Edge' 'BackgroundModeEnabled' 0
+    Ok 'Edge больше не работает в фоне (в Edge может появиться надпись «управляется организацией» — это нормально).'
+    Save-Store
+}
+
+# ================================================================ GTA V LEGACY: commandline.txt
+function Get-GtaGameDir {
+    $dirs = @(Find-GtaFolders | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'GTA5.exe') })
+    if ($dirs.Count -ge 1) { Ok "GTA V Legacy: $($dirs[0])"; return $dirs[0] }
+    Warn 'Папка GTA V (Legacy) не найдена автоматически.'
+    $p = Read-Host '  Вставьте путь к папке, где лежит GTA5.exe (например D:\Games\Grand Theft Auto V)'
+    if ($p) { $p = $p.Trim().Trim('"') }
+    if ($p -and (Test-Path -LiteralPath (Join-Path $p 'GTA5.exe'))) { return $p }
+    Bad 'В этой папке нет GTA5.exe.'
+    return $null
+}
+
+function Get-GtaArgs([int]$W, [int]$H, [string]$Display = 'fullscreen') {
+    # Официальные параметры запуска GTA V (commandline.txt в папке игры). Они применяются при каждом запуске
+    # и не дают игре «сбросить» разрешение. Это штатная функция игры, бана за неё нет.
+    return @('-DX11', "-$Display", "-width $W", "-height $H", '-noInGameDOF', '-ignoreDifferentVideoCard')
+}
+
+function Write-GtaCommandline([string]$Dir, [string[]]$Lines) {
+    $file = Join-Path $Dir 'commandline.txt'
+    $list = @()
+    if ($script:Store.Misc.Contains('CommandlineFiles')) { $list = @($script:Store.Misc['CommandlineFiles']) }
+    if (-not ($list | Where-Object { $_.File -eq $file })) {
+        $bak = $null
+        if (Test-Path -LiteralPath $file) { $bak = "$file.pcboost-backup"; Copy-Item -LiteralPath $file -Destination $bak -Force }
+        $list += [ordered]@{ File = $file; Backup = $bak }
+        $script:Store.Misc['CommandlineFiles'] = $list
+        Save-Store
+    }
+    [IO.File]::WriteAllLines($file, $Lines, (New-Object Text.ASCIIEncoding))
+}
+
+# ================================================================ АВТОПОДБОР ПО БЕНЧМАРКУ
+function Start-Gta([string]$Dir) {
+    if ($Dir -match 'steamapps') { Start-Process 'steam://rungameid/271590'; return $true }
+    if ($Dir -notmatch 'Epic' -and (Test-Path -LiteralPath (Join-Path $Dir 'PlayGTAV.exe'))) {
+        Start-Process -FilePath (Join-Path $Dir 'PlayGTAV.exe') -WorkingDirectory $Dir; return $true
+    }
+    Warn 'Запустите GTA V вручную (через Epic Games / Rockstar Launcher) — тест начнётся сам.'
+    return $false
+}
+
+function Read-BenchResult([string]$File) {
+    $lines = @(Get-Content -LiteralPath $File)
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    $idx = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match 'Frames Per Second') { $idx = $i; break } }
+    if ($idx -lt 0) { return $null }
+    $passes = @()
+    for ($i = $idx + 1; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match '^\s*Pass\s+(\d+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)') {
+            $passes += [pscustomobject]@{
+                Pass = [int]$Matches[1]
+                Min  = [double]::Parse($Matches[2], $inv)
+                Max  = [double]::Parse($Matches[3], $inv)
+                Avg  = [double]::Parse($Matches[4], $inv)
+            }
+        } elseif ($passes.Count) { break }
+    }
+    if (-not $passes.Count) { return $null }
+    return [pscustomobject]@{
+        Avg      = ($passes | Measure-Object Avg -Average).Average
+        WorstAvg = ($passes | Measure-Object Avg -Minimum).Minimum
+        Passes   = $passes
+    }
+}
+
+function Invoke-GtaBenchmark([string]$Dir, [int]$W, [int]$H) {
+    $rdir = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'Rockstar Games'
+    Get-Process -Name 'GTA5', 'PlayGTAV' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Optimize-GtaSettings -W $W -H $H -Windowed 0 | Out-Null
+    Write-GtaCommandline $Dir (@(Get-GtaArgs $W $H 'fullscreen') + @('-benchmark', '-benchmarkIterations 1'))
+    $start = Get-Date
+    Write-Host ''
+    Info ("Тест {0}x{1}: игра запустится и сама прогонит встроенный бенчмарк (~5 мин). Ничего не нажимайте. Esc в этом окне — прервать." -f $W, $H)
+    $null = Start-Gta $Dir
+    $deadline = $start.AddMinutes(25)
+    $file = $null
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Seconds 5
+        $file = Get-ChildItem -LiteralPath $rdir -Recurse -Filter '*.txt' -ErrorAction SilentlyContinue |
+                Where-Object { $_.DirectoryName -match 'Benchmark' -and $_.LastWriteTime -gt $start } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($file) { Start-Sleep -Seconds 5; break }
+        try { if ([Console]::KeyAvailable -and [Console]::ReadKey($true).Key -eq 'Escape') { Warn 'Тест прерван.'; break } } catch {}
+    }
+    # ждём, пока игра закроется сама, иначе закрываем
+    for ($i = 0; $i -lt 24 -and (Get-Process -Name 'GTA5' -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 5 }
+    Get-Process -Name 'GTA5' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 5
+    if (-not $file) { return $null }
+    Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $DataDir ("bench-{0}x{1}-{2:yyyyMMdd-HHmmss}.txt" -f $W, $H, (Get-Date))) -Force
+    return Read-BenchResult $file.FullName
+}
+
+function Get-RefreshRate {
+    $hz = (Get-CimInstance Win32_VideoController | Measure-Object CurrentRefreshRate -Maximum).Maximum
+    if (-not $hz -or $hz -lt 30) { $hz = 60 }
+    return [int]$hz
+}
+
+function Invoke-AutoTune {
+    Title 'Автоподбор GTA V Legacy по реальному бенчмарку на ЭТОМ ноутбуке'
+    Info 'Скрипт сам запускает встроенный тест GTA V при разных разрешениях, измеряет FPS'
+    Info 'и оставляет самое высокое разрешение, на котором КАЖДАЯ сцена теста держит 58+ FPS.'
+    Info 'Займёт 5-15 минут. Подключите зарядку, включите Fn+F «Производительность», закройте браузер.'
+    Add-Type -AssemblyName System.Windows.Forms
+    if ([System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus -ne 'Online') {
+        Bad 'Ноутбук работает от батареи — результаты будут занижены. Подключите зарядку.'
+    }
+    if (-not (Ask 'Начать тест?' $true)) { return }
+    $dir = Get-GtaGameDir
+    if (-not $dir) { return }
+
+    $ladder  = @(@(1280, 720), @(1600, 900), @(1920, 1080))
+    $results = @()
+    $best    = $null
+    try {
+        foreach ($r in $ladder) {
+            $res = Invoke-GtaBenchmark $dir $r[0] $r[1]
+            if (-not $res) { Warn 'Результат теста не получен (игра не запустилась или тест прерван).'; break }
+            $row = [pscustomobject]@{ W = $r[0]; H = $r[1]; Avg = [math]::Round($res.Avg, 1); Worst = [math]::Round($res.WorstAvg, 1) }
+            $results += $row
+            $msg = "{0}x{1}: средний {2} FPS, самая тяжёлая сцена {3} FPS" -f $row.W, $row.H, $row.Avg, $row.Worst
+            if ($row.Worst -ge 58) { Ok $msg; $best = $row } else { Warn $msg; break }
+        }
+    } finally {
+        # Всегда убираем флаги бенчмарка из commandline.txt
+        $fw = 1280; $fh = 720
+        if ($best) { $fw = $best.W; $fh = $best.H }
+        Write-GtaCommandline $dir (Get-GtaArgs $fw $fh 'fullscreen')
+        Optimize-GtaSettings -W $fw -H $fh -Windowed 0 | Out-Null
+    }
+    if ($results.Count) {
+        $results | Export-Csv -Path (Join-Path $DataDir 'benchmark-results.csv') -NoTypeInformation -Encoding UTF8
+        $script:Store.Misc['LastBenchmark'] = $results
+        Save-Store
+    }
+
+    Title 'Результат'
+    if ($best) {
+        Ok ("Стабильные 60 FPS без хитростей: {0}x{1}, полноэкранный режим. Уже записано в игру." -f $best.W, $best.H)
+        return
+    }
+    if (-not $results.Count) { return }
+    $r720 = $results[0]
+    Warn ("Даже в 1280x720 самая тяжёлая сцена даёт {0} FPS — честных стабильных 60 это железо в GTA V не выдаёт." -f $r720.Worst)
+    if ($r720.Worst -ge 33) {
+        Ok 'Запаса хватает на режим «Плавные 60»: игра держит ровные 30, генерация кадров удваивает до 60 на экране.'
+        if (Ask 'Настроить режим «Плавные 60» сейчас?' $true) { Enable-Smooth60 }
+    } else {
+        Bad 'Даже ровные 30 FPS не держатся. Почти наверняка мешает одно из:'
+        Info ' - не установлен/старый драйвер Intel (пункт «Диагностика»);'
+        Info ' - память работает в одноканальном режиме (1 модуль);'
+        Info ' - ноутбук от батареи или в тихом режиме вентилятора (Fn+F).'
+        Info 'Исправьте это и запустите автоподбор ещё раз.'
+    }
+}
+
+# ================================================================ РЕЖИМ «ПЛАВНЫЕ 60»
+function Set-RtssLimit([int]$Cap) {
+    $dir = Join-Path ${env:ProgramFiles(x86)} 'RivaTuner Statistics Server'
+    if (-not (Test-Path -LiteralPath (Join-Path $dir 'RTSS.exe'))) {
+        Info 'Устанавливаю RivaTuner Statistics Server (бесплатный ограничитель кадров с идеально ровным темпом)...'
+        if (Get-Command winget -ErrorAction SilentlyContinue) {
+            winget install --id Guru3D.RTSS -e --accept-package-agreements --accept-source-agreements | Out-Host
+        }
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $dir 'RTSS.exe'))) {
+        Warn 'RTSS установить автоматически не вышло. Скачайте с https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/'
+        Warn "и запустите этот пункт ещё раз. Или ограничьте FPS до $Cap вручную в Intel Graphics Software."
+        return $false
+    }
+    $global = Join-Path $dir 'Profiles\Global'
+    $prof   = Join-Path $dir 'Profiles\GTA5.exe.cfg'
+    if (-not (Test-Path -LiteralPath $global)) {
+        Start-Process -FilePath (Join-Path $dir 'RTSS.exe'); Start-Sleep -Seconds 5   # RTSS создаёт профили при первом запуске
+    }
+    if (Test-Path -LiteralPath $global) {
+        $txt = Get-Content -LiteralPath $global -Raw
+        if ($txt -match '(?m)^Limit=') { $txt = $txt -replace '(?m)^Limit=.*$', "Limit=$Cap" }
+        else { $txt = $txt -replace '(?m)^\[Framerate\]\s*$', "[Framerate]`r`nLimit=$Cap" }
+        Set-Content -LiteralPath $prof -Value $txt -Encoding ASCII
+    } else {
+        Set-Content -LiteralPath $prof -Value "[Framerate]`r`nLimit=$Cap" -Encoding ASCII
+    }
+    $script:Store.Misc['RtssProfile'] = $prof
+    Save-Store
+    # перезапуск RTSS, чтобы он подхватил новый профиль (автозапуск делает GAME-READY.bat)
+    Get-Process -Name 'RTSS' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 1
+    Start-Process -FilePath (Join-Path $dir 'RTSS.exe')
+    Ok "RTSS: GTA V ограничена ровно $Cap FPS (без рывков и скачков кадров)."
+    return $true
+}
+
+function Test-LosslessScaling {
+    $steam = $null
+    try { $steam = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction Stop).SteamPath } catch {}
+    if (-not $steam) { return $false }
+    $libs = @($steam)
+    $vdf = Join-Path $steam 'steamapps\libraryfolders.vdf'
+    if (Test-Path $vdf) { foreach ($m in [regex]::Matches((Get-Content $vdf -Raw), '"path"\s+"([^"]+)"')) { $libs += ($m.Groups[1].Value -replace '\\\\', '\') } }
+    foreach ($l in $libs) { if (Test-Path -LiteralPath (Join-Path $l 'steamapps\appmanifest_993090.acf')) { return $true } }
+    return $false
+}
+
+function Enable-Smooth60 {
+    Title 'Режим «Плавные 60»: ровные 30 кадров игры + генерация кадров x2'
+    Info 'Как это работает: игра рендерит стабильные 30 FPS (на это у видеоядра хватает сил с запасом),'
+    Info 'а Lossless Scaling вставляет между ними сгенерированные кадры — на экране ровные 60 FPS.'
+    Info 'Задержка ввода чуть выше, чем у «настоящих» 60, но для сюжетки и свободной езды это незаметно.'
+    $dir = Get-GtaGameDir
+    if (-not $dir) { return }
+    $hz   = Get-RefreshRate
+    $mult = if ($hz -ge 90) { 3 } else { 2 }
+    $cap  = [int][math]::Floor($hz / $mult)
+    Info "Частота экрана: $hz Гц  =>  игра $cap FPS x$mult = $($cap * $mult) FPS на экране."
+
+    # Lossless Scaling работает только с оконным режимом: игра в окне 1280x720, LS растягивает на весь экран.
+    Write-GtaCommandline $dir (Get-GtaArgs 1280 720 'windowed')
+    Optimize-GtaSettings -W 1280 -H 720 -Windowed 1 | Out-Null
+    Ok 'GTA V: оконный режим 1280x720 (Lossless Scaling растянет на весь экран).'
+    $null = Set-RtssLimit $cap
+    $script:Store.Misc['Smooth60'] = $true
+    Save-Store
+
+    if (Test-LosslessScaling) { Ok 'Lossless Scaling найден.' }
+    else {
+        Warn 'Lossless Scaling не установлен. Это платная программа в Steam (~300 руб./7$), бесплатной замены такого же качества для Intel нет.'
+        if (Ask 'Открыть страницу Lossless Scaling в Steam?' $true) { Start-Process 'steam://store/993090' }
+    }
+    Write-Host @"
+
+  Настройки Lossless Scaling (один раз):
+    Scaling mode ........ Auto, Aspect ratio
+    Scaling type ........ LS1  (или AMD FSR, если LS1 тяжёлый)
+    Frame generation .... LSFG 3   Mode: Fixed   Multiplier: $mult
+    Flow scale .......... 50%   (снижает нагрузку на видеоядро)
+    Sync mode ........... Off (allow tearing) — минимальная задержка
+    Capture API ......... WGC
+
+  Как играть:
+    1) Запустите GAME-READY.bat (он же запустит RTSS и Lossless Scaling).
+    2) Запустите GTA V, дождитесь загрузки.
+    3) Нажмите Ctrl+Alt+S — игра развернётся на весь экран с 60 FPS.
+"@ -ForegroundColor White
+}
+
 # ================================================================ ИТОГ
 function Show-Manual {
-    Title 'Что сделать вручную (2 минуты, даёт больше всего FPS)'
+    Title 'Что ещё важно (даёт больше FPS, чем любые твики)'
     Write-Host @'
   1. Играйте ТОЛЬКО с подключённой зарядкой.
   2. Fn+F (или MyASUS > Настройки устройства > Режим вентилятора) > «Производительность».
-  3. В GTA V: Настройки > Графика:
-       - DirectX 11, разрешение 1280x720, Масштабирование кадра: Выкл
-       - Плотность населения/разнообразие/дальность: минимум
-       - Вертикальная синхронизация: Выкл
+  3. Пункт меню «Автоподбор по бенчмарку» сам найдёт лучшее разрешение для 60 FPS.
+     Если честных 60 нет — пункт «Плавные 60» (ровные 30 + генерация кадров x2).
+  4. В игре: Настройки > Графика > «Масштабирование кадра» = Выкл (1/1),
      Расширенная графика — всё выключено.
-  4. Для стабильной картинки ограничьте FPS (Intel Graphics Software >
-     Графика > Ограничитель кадров, например 40 или 45): ровные 40 ощущаются
-     плавнее, чем скачущие 30-55.
-  5. Хотите на экране 60+? Используйте генерацию кадров:
-       - GTA V Enhanced: включите AMD FSR 3 + Frame Generation в настройках;
-       - или программа Lossless Scaling (Steam) — режим LSFG x2,
-         превращает стабильные 30-40 в 60-80 кадров на экране.
-  6. Если в ноутбуке одна планка памяти — вторая планка DDR5 (двухканал)
+  5. Если диагностика показала «модулей: 1» — вторая планка DDR5 (двухканал)
      даёт +20-40% FPS. Это самый сильный апгрейд для встроенной графики.
 '@ -ForegroundColor White
 }
@@ -539,6 +854,7 @@ function Invoke-Full {
     New-RestorePointSafe
     Optimize-Power
     Optimize-Gaming
+    Optimize-Background
     Clear-Junk
     Add-DefenderExclusion
     Optimize-GtaSettings
@@ -548,6 +864,7 @@ function Invoke-Full {
     Title 'Готово!'
     Ok "Лог: $LogFile"
     Ok "Бэкап для отката: $BackupFile"
+    Info 'ПОСЛЕ ПЕРЕЗАГРУЗКИ запустите START.bat > 2) Автоподбор по бенчмарку.'
     if (Ask 'Перезагрузить компьютер сейчас (нужно для части настроек)?' $true) { Restart-Computer -Force }
 }
 
@@ -563,23 +880,27 @@ while ($true) {
     Write-Host '   ██╔═══╝ ██║         ██╔══██╗██║   ██║██║   ██║╚════██║   ██║   ' -ForegroundColor Cyan
     Write-Host '   ██║     ╚██████╗    ██████╔╝╚██████╔╝╚██████╔╝███████║   ██║   ' -ForegroundColor Cyan
     Write-Host '   ╚═╝      ╚═════╝    ╚═════╝  ╚═════╝  ╚═════╝ ╚══════╝   ╚═╝   ' -ForegroundColor Cyan
-    Write-Host '        ASUS Vivobook 15 X1504MA  •  Intel Core 5 315  •  GTA V' -ForegroundColor DarkGray
+    Write-Host '        ASUS Vivobook 15 X1504MA  •  Intel Core 5 315  •  GTA V Legacy' -ForegroundColor DarkGray
     Write-Host ''
-    Write-Host '   1) Полная оптимизация (рекомендуется)' -ForegroundColor White
-    Write-Host '   2) Подготовка к игре (закрыть фоновые программы)' -ForegroundColor White
-    Write-Host '   3) Только диагностика' -ForegroundColor White
-    Write-Host '   4) Только настройки графики GTA V' -ForegroundColor White
-    Write-Host '   5) Откатить всё' -ForegroundColor White
+    Write-Host '   1) Полная оптимизация Windows (сделать первым, потом перезагрузка)' -ForegroundColor White
+    Write-Host '   2) Автоподбор GTA V по бенчмарку (ищет разрешение для 60 FPS)' -ForegroundColor White
+    Write-Host '   3) Режим «Плавные 60» (ровные 30 + генерация кадров x2)' -ForegroundColor White
+    Write-Host '   4) Подготовка к игре (закрыть фон, запустить RTSS/Lossless Scaling)' -ForegroundColor White
+    Write-Host '   5) Диагностика' -ForegroundColor White
+    Write-Host '   6) Только графика GTA V (ручной выбор разрешения)' -ForegroundColor White
+    Write-Host '   7) Откатить всё' -ForegroundColor White
     Write-Host '   0) Выход' -ForegroundColor White
     Write-Host ''
     $choice = Read-Host '   Выберите пункт'
-    if ($choice -notin @('0', '1', '2', '3', '4', '5')) { continue }
+    if ($choice -notin @('0', '1', '2', '3', '4', '5', '6', '7')) { continue }
     switch ($choice) {
         '1' { Invoke-Full }
-        '2' { Start-GameSession }
-        '3' { Show-Diagnostics; Show-Manual }
-        '4' { Optimize-GtaSettings }
-        '5' { Restore-All }
+        '2' { Invoke-AutoTune }
+        '3' { Enable-Smooth60 }
+        '4' { Start-GameSession }
+        '5' { Show-Diagnostics; Show-Manual }
+        '6' { Optimize-GtaSettings }
+        '7' { Restore-All }
         '0' { try { Stop-Transcript | Out-Null } catch {}; exit }
     }
     Write-Host ''
